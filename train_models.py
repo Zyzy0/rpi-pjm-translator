@@ -1,125 +1,61 @@
 #!/usr/bin/env python3
-"""Wspólny runner treningowy dla modeli ASL.
+"""Przygotowanie danych i trening ASL (Python 3.10+).
+Pakiety: torch torchvision numpy pillow opencv-python mediapipe kagglehub matplotlib.
+Uruchom w katalogu projektu. Pomoc dla polecenia uzyskasz przez -h lub --help.
 
-Zasady wspólne: wejście zdjęć 320x320, split 70/15/15, maksymalnie 100 epok,
-early stopping po 10 epokach bez poprawy loss walidacyjnego. Każda architektura
-ma plik models/<model-id>/model_spec.py, który udostępnia SPEC oraz
-build_model(num_classes, input_shape). Opcjonalny build_optimizer(model, lr,
-weight_decay) pozwala zachować optimizer specyficzny dla architektury.
+python train_models_v2.py prepare --include-synthetic
+python train_models_v2.py one --model resnet18_plain
+python train_models_v2.py group --group mediapipe --size 224
+python train_models_v2.py all --include-synthetic
 
-Przykłady:
-  python train_models.py one --model resnet18_plain
-  python train_models.py group --group raw --include-synthetic
-  python train_models.py all --include-synthetic
-  python train_models.py evaluate --model resnet18_plain --checkpoint runs/resnet18_plain/best_model.pth --data data/test
+prepare tworzy podział, szkielety i współrzędne bez treningu.
+one --model ID, group --group raw|mediapipe|coordinates i all przygotowują
+potrzebne dane automatycznie. Modele są trenowane kolejno.
+--data-root DIR  domyślnie data, lokalne zdjęcia w raw/<slug>/<klasa>/
+--include-synthetic  dodaj tylko rendery z <litera>/lit/ (także Lit lub LIT).
+    Litery a–z są mapowane na A–Z. Pomijamy maski segmentation i pliki annotation.
+--no-download  użyj tylko dostępnych lokalnych zbiorów i lokalnego modelu dłoni
+--landmarker-model PLIK  własny plik .task zamiast lokalnego lub pobieranego
+--reprocess-mediapipe  przelicz detekcje oraz wymagane obrazy
+--size 320|224  bok obrazu RGB, domyślnie 320
+--seed 42  ziarno podziału i treningu
+--output-dir DIR  katalog eksperymentów, domyślnie runs_v2
 
-CLI — tryb uruchomienia (wymagany jeden):
-  one --model ID
-      Trenuje jeden model. ID musi być jednym z identyfikatorów w MODEL_IDS.
-  group --group NAZWA
-      Trenuje grupę modeli: raw (4 modele zdjęć surowych),
-                            mediapipe (4 modele obrazów ze szkieletem)
-                            coordinates (2 modele współrzędnych).
-  all
-      Trenuje wszystkie 10 modeli po kolei.
-  evaluate
-      Ocenia istniejący checkpoint na zewnętrznym katalogu testowym. Wybór
-      --model wskazuje architekturę przez plik model_spec.py.
+--check  sprawdź zależności, dane, urządzenie i wybrane architektury bez treningu.
+    Może pobrać zbiory i model dłoni. Nie przetwarza całego zbioru MediaPipe.
+Błędy przygotowania trafiają do --output-dir/errors.log, błędy treningu
+do errors.log w podkatalogu eksperymentu.
 
-CLI — argumenty wspólne dla one, group i all:
-  --data-root ŚCIEŻKA
-      Katalog danych; domyślnie ./data względem bieżącego katalogu. Zawiera
-      raw/, mediapipe/, coordinates/ i models/ dla hand_landmarker.task.
-  --models-root ŚCIEŻKA
-      Katalog specyfikacji modeli; domyślnie ./models. Runner szuka
-      <models-root>/<model-id>/model_spec.py.
-  --output-dir ŚCIEŻKA
-      Katalog checkpointów i raportów; domyślnie ./runs.
-  --include-synthetic
-      Dołącza dataset allexmendes/asl-alphabet-synthetic. Dla widoku raw runner
-      pobiera zdjęcia; dla mediapipe także je przetwarza; dla coordinates
-      oczekuje gotowych współrzędnych w data/coordinates/asl-alphabet-synthetic.
-  --no-download
-      Nie pobiera brakujących datasetów przez KaggleHub. Wymaga dostępnych
-      lokalnie danych surowych (widoki raw i mediapipe) lub współrzędnych
-      (widok coordinates).
-  --landmarker-model ŚCIEŻKA
-      Używa wskazanego pliku hand_landmarker.task. Bez tej opcji runner użyje
-      data/models/hand_landmarker.task, pobierając go tam, jeśli go brakuje.
-  --reprocess-mediapipe
-      Wymusza ponowne przetworzenie surowych zdjęć, także jeśli istnieje znacznik
-      ukończenia. Przydatne po zmianie źródła lub ustawień MediaPipe.
-  --horizontal-flip
-      Włącza losowe odbicie poziome w augmentacji zdjęć treningowych; domyślnie
-      wyłączone.
-  --epochs LICZBA
-      Maksymalna liczba epok; domyślnie 100.
-  --patience LICZBA
-      Liczba epok bez poprawy lossu walidacyjnego przed early stoppingiem;
-      domyślnie 10.
-  --batch-size LICZBA
-      Liczba próbek w batchu; domyślnie 32.
-  --learning-rate LICZBA
-      Learning rate; domyślnie 0.0001.
-  --weight-decay LICZBA
-      Weight decay domyślnego optymalizatora AdamW; domyślnie 0.0001. Jeśli model
-      definiuje własny build_optimizer, wartość jest przekazywana tej funkcji.
-  --seed LICZBA
-      Seed generatorów losowych i podziału danych; domyślnie 42.
-  --workers LICZBA
-      Liczba procesów DataLoadera; domyślnie maksymalnie 4 lub liczba dostępnych
-      CPU, jeśli jest mniejsza.
-  --test-data ŚCIEŻKA
-      Włącza dodatkowy test po treningu na wskazanym katalogu z klasami.
-  --test-size LICZBA
-      Rozmiar zdjęć w dodatkowym teście; domyślnie 320.
-  --test-skeleton
-      Wykrywa dłoń przez MediaPipe i nakłada szkielet także podczas dodatkowego
-      testu; brak wykrytej dłoni jest zapisywany jako "brak dloni".
-  --test-hand-model ŚCIEŻKA
-      Plik Hand Landmarker dla dodatkowego testu; domyślnie data/models/hand_landmarker.task.
-  --test-num-hands LICZBA
-      Maksymalna liczba wykrywanych dłoni podczas dodatkowego testu; domyślnie 1.
-  --test-out PREFIKS
-      Prefiks plików raportu; domyślnie runs/<model-id>/external_test. Dla grupy
-      do wskazanego prefiksu dodawany jest identyfikator modelu.
+Opcje treningu
+--resume  wznów od końca ostatniej pełnej epoki, pomijając gotowe modele.
+--skip-completed  pomiń gotowe modele. Niedokończone zacznij od początku
+    po zachowaniu kopii poprzedniego katalogu, chyba że podano też --resume.
+--run-dir DIR  wskaż konkretny katalog poprzedniego uruchomienia z config.json.
+    Bez tej opcji wyszukiwany jest ostatni zgodny eksperyment w --output-dir.
+    Przy wznowieniu powtórz opcje treningu i wybór danych.
+python train_models_v2.py all --include-synthetic --check
+python train_models_v2.py all --include-synthetic --resume --skip-completed
 
-CLI — argumenty trybu evaluate:
-  --model ID
-      Wymagany identyfikator modelu; jego model_spec.py tworzy odpowiednią sieć.
-  --checkpoint ŚCIEŻKA
-      Wymagany plik .pth z wagami modelu.
-  --data ŚCIEŻKA
-      Wymagany katalog testowy z podfolderami klas, np. Test_Alphabet/<klasa>/*.
-  --size LICZBA
-      Rozmiar wejścia; domyślnie 320.
-  --skeleton
-      Uruchamia MediaPipe dla każdego zdjęcia, rysuje szkielet przed predykcją
-      i raportuje przypadki, w których nie wykryto dłoni.
-  --hand-model ŚCIEŻKA
-      Plik Hand Landmarker; domyślnie data/models/hand_landmarker.task.
-  --num-hands LICZBA
-      Maksymalna liczba wykrywanych dłoni; domyślnie 1.
-  --out PREFIKS
-      Prefiks plików raportu; domyślnie ./wyniki.
-  --models-root ŚCIEŻKA
-      Katalog z model_spec.py; domyślnie ./models.
-  --data-root ŚCIEŻKA
-      Katalog danych i domyślnego modelu Hand Landmarker; domyślnie ./data.
+--models-root DIR  domyślnie models. Opcjonalny <ID>/model_spec.py zastępuje
+    model wbudowany. Wymaga SPEC i build_model(num_classes, input_shape).
+    Wejście ma kształt (3,H,W) lub (63,), wyjściem są logity.
+--epochs 100  limit epok
+--patience 10  liczba epok bez spadku straty walidacyjnej
+--batch-size 32  liczba próbek na krok
+--learning-rate 0.0001  początkowy krok optymalizatora
+--weight-decay 0.0001  regularyzacja AdamW
+--workers 0  procesy DataLoadera
+--horizontal-flip  opcjonalne odbicie podczas treningu obrazowego
 
-Ocena zapisuje macierz pomyłek jako PNG i CSV, raport precision/recall/F1 jako
-CSV oraz predykcje każdego obrazu jako CSV. Modele współrzędnych nie obsługują
-tej oceny obrazowej. Do PNG potrzebny jest matplotlib; do testu ze szkieletem
-pakiet mediapipe.
-
-Dane lokalne: data/raw/<source-id>/<class>/<image>, analogicznie
- data/mediapipe/<source-id>/<class>/<image> i
- data/coordinates/<source-id>/<class>/<features.npy>. Dla modeli mediapipe
-runner pobiera lub odczytuje surowe zdjęcia, nakłada szkielety i zapisuje PNG
-w data/mediapipe. Źródła surowe z KaggleHub są używane z jego cache; nie są
-kopiowane do data/raw.
+Rozdział 3 określa reprezentacje i reguły oceny. Parametry uczenia pochodzą
+z projektu. Podział źródeł poprzedza detekcję. N = M + K, gdzie K to NO HAND.
+Po treningu każdego modelu najlepsze wagi są oceniane na części testowej (15%).
+W katalogu modelu automatycznie powstają dwie macierze (CSV i PNG).
+test_classifier pokazuje top-1 przed progiem dla próbek przekazanych do sieci.
+test_pipeline obejmuje cały test, w tym UNKNOWN poniżej 0.80 i NO HAND.
+Wiersze oznaczają klasy rzeczywiste, kolumny wyniki. Kolor pokazuje udział
+w wierszu, liczby oznaczają liczbę próbek.
 """
-
 from __future__ import annotations
 
 import argparse
@@ -132,9 +68,12 @@ import random
 import sys
 import time
 import urllib.request
+import traceback
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterable
+from datetime import datetime
+from types import SimpleNamespace
+from typing import Any
 
 import numpy as np
 import torch
@@ -153,7 +92,6 @@ BATCH_SIZE = 32
 LEARNING_RATE = 1e-4
 WEIGHT_DECAY = 1e-4
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
-NO_HAND_LABEL = "brak dloni"
 CLASS_ORDER = [*(chr(i) for i in range(ord("A"), ord("Z") + 1)), "del", "nothing", "space"]
 MODEL_GROUPS: dict[str, tuple[str, ...]] = {
     "raw": ("squeezenet_plain", "resnet18_plain", "simple_cnn_plain", "mobilenet_v2_plain"),
@@ -176,7 +114,6 @@ DATASETS = {
     },
 }
 SYNTHETIC_DATASET = "asl-alphabet-synthetic"
-_FORCED_MEDIAPIPE_THIS_RUN: set[Path] = set()
 HAND_LANDMARKER_URL = (
     "https://storage.googleapis.com/mediapipe-models/hand_landmarker/"
     "hand_landmarker/float16/latest/hand_landmarker.task"
@@ -191,6 +128,12 @@ HAND_CONNECTIONS = [
 ]
 
 
+
+
+THRESHOLD = 0.80
+PARTS = ("train", "val", "test")
+
+
 @dataclass(frozen=True)
 class Sample:
     path: Path
@@ -198,7 +141,12 @@ class Sample:
     source: str
 
 
-def canonical_class(name: str) -> str:
+def canonical_class(name: str, key: str) -> str:
+    if key == SYNTHETIC_DATASET:
+        letter = name.strip()
+        if len(letter) == 1 and letter.isascii() and letter.isalpha():
+            return letter.upper()
+        return ""
     if name.strip().lower() in {"blank", "none", "no_sign"}:
         return "nothing"
     return name.strip()
@@ -210,20 +158,6 @@ def seed_everything(seed: int) -> None:
     torch.manual_seed(seed)
     if torch.cuda.is_available():
         torch.cuda.manual_seed_all(seed)
-
-
-def _find_class_root(root: Path, extensions: set[str]) -> Path | None:
-    if not root.is_dir():
-        return None
-    candidates = [root, *(path for path in root.rglob("*") if path.is_dir())]
-    for candidate in candidates:
-        class_dirs = [path for path in candidate.iterdir() if path.is_dir()]
-        if len(class_dirs) >= 2 and any(
-            any(file.is_file() and file.suffix.lower() in extensions for file in folder.iterdir())
-            for folder in class_dirs
-        ):
-            return candidate
-    return None
 
 
 def kaggle_download(dataset_key: str) -> Path:
@@ -256,268 +190,81 @@ def get_hand_landmarker_path(data_root: Path, requested_path: Path | None) -> Pa
     return model_path
 
 
-def _draw_hand_skeleton(image: Image.Image, hand_landmarks: list[Any]) -> Image.Image:
-    from PIL import ImageDraw
 
-    draw = ImageDraw.Draw(image)
-    for hand in hand_landmarks:
-        points = [
-            (max(0, min(IMAGE_SIZE - 1, int(point.x * IMAGE_SIZE))),
-             max(0, min(IMAGE_SIZE - 1, int(point.y * IMAGE_SIZE))))
-            for point in hand
-        ]
-        for start, end in HAND_CONNECTIONS:
-            draw.line((points[start], points[end]), fill=(0, 255, 0), width=2)
-        for x, y in points:
-            draw.ellipse((x - 5, y - 5, x + 5, y + 5), fill=(255, 0, 0))
-    return image
+def image_root(location, key):
+    """Preferuj część treningową archiwum. Odrzuć niejednoznaczne katalogi."""
+    def labeled(folder):
+        return folder.is_dir() and sum(
+            p.is_dir() and canonical_class(p.name, key) in CLASS_ORDER for p in folder.iterdir()
+        ) >= 2
+
+    for suffix in (*DATASETS[key]["candidates"], ""):
+        if labeled(location / suffix):
+            return location / suffix
+    matches = []
+    for folder, dirs, _ in os.walk(location):
+        dirs[:] = [d for d in dirs if not d.startswith(".") and "test" not in d.lower()]
+        if labeled(Path(folder)):
+            matches.append(Path(folder))
+            dirs.clear()
+    if len(matches) != 1:
+        raise ValueError(f"Wskaż katalog klas w data/raw/{key}. Znaleziono {matches}")
+    return matches[0]
 
 
-def prepare_mediapipe_dataset(
-    source_name: str,
-    source_root: Path,
-    output_root: Path,
-    data_root: Path,
-    requested_model_path: Path | None,
-    force: bool = False,
-) -> Path:
-    """Przetwarzaj zdjęcia resumowalnie, zapisując znalezione dłonie jako PNG."""
-    completion_marker = output_root / ".preprocessing_complete"
-    if completion_marker.is_file() and not force:
-        return output_root
-
-    image_paths = sorted(
-        path for path in source_root.rglob("*")
-        if path.is_file() and path.suffix.lower() in IMAGE_EXTENSIONS
-    )
-    if not image_paths:
-        raise ValueError(f"Brak zdjęć w źródle {source_root}")
-    output_root.mkdir(parents=True, exist_ok=True)
-    # Zachowaj katalogi klas także wtedy, gdy wszystkie zdjęcia klasy nie mają detekcji.
-    for class_dir in source_root.iterdir():
-        if class_dir.is_dir():
-            (output_root / class_dir.name).mkdir(parents=True, exist_ok=True)
-
-    manifest_path = output_root / ".mediapipe_manifest.jsonl"
-    completed: dict[str, tuple[int, int, bool]] = {}
-    if manifest_path.is_file() and not force:
-        with manifest_path.open(encoding="utf-8") as manifest:
-            for line in manifest:
-                try:
-                    row = json.loads(line)
-                    completed[row["relative_path"]] = (
-                        row["size"], row["mtime_ns"], row["found"],
-                    )
-                except (KeyError, json.JSONDecodeError):
-                    continue
-
-    tasks = []
-    for source_path in image_paths:
-        relative = source_path.relative_to(source_root)
-        output_path = (output_root / relative).with_suffix(".png")
-        stat = source_path.stat()
-        signature = (stat.st_size, stat.st_mtime_ns)
-        previous = completed.get(relative.as_posix())
-        if not force and previous is not None and previous[:2] == signature:
-            # Poprzedni wynik "bez dłoni" też jest ukończony; wykryty wymaga pliku.
-            if previous[2] is False or output_path.is_file():
+def originals(args):
+    samples, hashes, seen = [], [], {}
+    for key in DATASETS:
+        if key == SYNTHETIC_DATASET and not args.include_synthetic:
+            continue
+        location = args.data_root / "raw" / key
+        if not location.exists():
+            if args.no_download:
+                if key == SYNTHETIC_DATASET:
+                    raise FileNotFoundError(location)
+                print(f"Pominięto niedostępne źródło {key}")
                 continue
-        tasks.append((source_path, output_path, relative.as_posix(), signature))
-
-    if not tasks:
-        completion_marker.write_text("complete\n", encoding="utf-8")
-        print(f"[mediapipe] {source_name}: wszystkie zdjęcia są już przetworzone.")
-        return output_root
-
-    try:
-        import mediapipe as mp
-    except ImportError as exc:
-        raise RuntimeError(
-            "Brak mediapipe. Zainstaluj mediapipe, aby przygotować widok ze szkieletem."
-        ) from exc
-
-    model_path = get_hand_landmarker_path(data_root, requested_model_path)
-    options = mp.tasks.vision.HandLandmarkerOptions(
-        base_options=mp.tasks.BaseOptions(model_asset_path=str(model_path)),
-        running_mode=mp.tasks.vision.RunningMode.IMAGE,
-        num_hands=2,
-        min_hand_detection_confidence=0.5,
-        min_hand_presence_confidence=0.5,
-    )
-    found_count = no_hand_count = error_count = 0
-    print(f"[mediapipe] {source_name}: {len(tasks)} zdjęć do przygotowania -> {output_root}")
-    with manifest_path.open("a", encoding="utf-8") as manifest:
-        with mp.tasks.vision.HandLandmarker.create_from_options(options) as landmarker:
-            try:
-                for position, (source_path, output_path, relative, signature) in enumerate(tasks, 1):
-                    found = False
-                    sample_error = False
-                    try:
-                        with Image.open(source_path) as source:
-                            image = source.convert("RGB").resize(
-                                (IMAGE_SIZE, IMAGE_SIZE), Image.Resampling.BILINEAR,
-                            )
-                        mp_image = mp.Image(
-                            image_format=mp.ImageFormat.SRGB,
-                            data=np.array(image),
-                        )
-                        result = landmarker.detect(mp_image)
-                        if result.hand_landmarks:
-                            image = _draw_hand_skeleton(image, result.hand_landmarks)
-                            output_path.parent.mkdir(parents=True, exist_ok=True)
-                            temporary_path = output_path.with_name(output_path.stem + ".tmp.png")
-                            image.save(temporary_path, format="PNG")
-                            temporary_path.replace(output_path)
-                            found = True
-                            found_count += 1
-                        else:
-                            output_path.unlink(missing_ok=True)
-                            no_hand_count += 1
-                    except Exception as exc:
-                        sample_error = True
-                        output_path.unlink(missing_ok=True)
-                        error_count += 1
-                        print(f"\n[mediapipe] Błąd dla {source_path}: {exc}", file=sys.stderr)
-                    if not sample_error:
-                        # Błędy nie są oznaczane jako ukończone; ponowny start spróbuje je ponownie.
-                        record = {
-                            "relative_path": relative,
-                            "size": signature[0],
-                            "mtime_ns": signature[1],
-                            "found": found,
-                        }
-                        manifest.write(json.dumps(record) + "\n")
-                    if position % 250 == 0 or position == len(tasks):
-                        manifest.flush()
-                        print(
-                            f"[mediapipe] {source_name}: {position}/{len(tasks)} "
-                            f"(zapisane={found_count}, bez dłoni={no_hand_count}, błędy={error_count})",
-                            flush=True,
-                        )
-            except KeyboardInterrupt:
-                manifest.flush()
-                print(f"\n[mediapipe] Przerwano {source_name}; można wznowić bez utraty zapisanych wyników.")
-                raise
-
-    if error_count == 0:
-        completion_marker.write_text("complete\n", encoding="utf-8")
-    print(
-        f"[mediapipe] {source_name}: zapisano {found_count}, bez dłoni "
-        f"{no_hand_count}, błędy {error_count}."
-    )
-    return output_root
-
-
-def get_dataset_roots(spec: dict[str, Any], data_root: Path, include_synthetic: bool,
-                      download: bool, landmarker_model: Path | None = None,
-                      force_mediapipe: bool = False) -> list[tuple[str, Path]]:
-    view = spec["view"]
-    if view not in {"plain", "mediapipe", "coordinates"}:
-        raise ValueError(f"Nieznany view w model_spec.py: {view}")
-    base = data_root / ("raw" if view == "plain" else view)
-    resolved = []
-    if view == "plain":
-        keys = [key for key in DATASETS if key != SYNTHETIC_DATASET]
-        if include_synthetic:
-            keys.append(SYNTHETIC_DATASET)
-        for key in keys:
-            local = base / key
-            if not local.exists() and download:
-                local = kaggle_download(key)
-            root = _find_class_root(local, IMAGE_EXTENSIONS)
-            if root:
-                resolved.append((key, root))
-            elif local.exists():
-                print(f"[data] Pomijam {local}: nie znaleziono folderów klas i plików.")
-    elif view == "mediapipe":
-        keys = [key for key in DATASETS if key != SYNTHETIC_DATASET]
-        if include_synthetic:
-            keys.append(SYNTHETIC_DATASET)
-        for key in keys:
-            output_root = base / key
-            marker = output_root / ".preprocessing_complete"
-            if marker.is_file() and (
-                not force_mediapipe or output_root in _FORCED_MEDIAPIPE_THIS_RUN
-            ):
-                root = _find_class_root(output_root, IMAGE_EXTENSIONS)
-                if root:
-                    resolved.append((key, root))
+            location = kaggle_download(key)
+        root = image_root(location, key)
+        before = len(samples)
+        for folder in sorted(root.iterdir()):
+            if not folder.is_dir() or folder.name.startswith("."):
+                continue
+            label = canonical_class(folder.name, key)
+            image_dir = folder
+            if key == SYNTHETIC_DATASET:
+                if not label:
+                    continue  # np. Resources obok katalogów liter
+                renders = [d for d in folder.iterdir() if d.is_dir() and d.name.casefold() == "lit"]
+                if len(renders) != 1:
+                    raise ValueError(f"Oczekiwano jednego katalogu lit w {folder}, znaleziono {len(renders)}")
+                image_dir = renders[0]
+            class_start = len(samples)
+            for path in sorted(image_dir.rglob("*")):
+                if path.suffix.lower() not in IMAGE_EXTENSIONS or not path.is_file():
                     continue
-            source_location = data_root / "raw" / key
-            if not source_location.exists() and download:
-                source_location = kaggle_download(key)
-            source_root = _find_class_root(source_location, IMAGE_EXTENSIONS)
-            if source_root is not None:
-                # W trybie grupowym po przygotowaniu jednego modelu kolejne korzystają z cache.
-                force_this_view = force_mediapipe and output_root not in _FORCED_MEDIAPIPE_THIS_RUN
-                prepare_mediapipe_dataset(
-                    key, source_root, output_root, data_root,
-                    landmarker_model, force=force_this_view,
-                )
-                if force_this_view:
-                    _FORCED_MEDIAPIPE_THIS_RUN.add(output_root)
-                root = _find_class_root(output_root, IMAGE_EXTENSIONS)
-                if root:
-                    resolved.append((key, root))
-            else:
-                root = _find_class_root(output_root, IMAGE_EXTENSIONS)
-                if root:
-                    resolved.append((key, root))
-    else:
-        keys = [key for key in DATASETS if key != SYNTHETIC_DATASET]
-        if include_synthetic:
-            keys.append(SYNTHETIC_DATASET)
-        for key in keys:
-            local = base / key
-            root = _find_class_root(local, {".npy", ".npz"})
-            if root:
-                resolved.append((key, root))
-    if not resolved:
-        raise FileNotFoundError(
-            f"Brak danych dla view={view!r} w {base}. Oczekiwany układ: "
-            "<data-root>/<view>/<source>/<class>/<sample>."
-        )
-    return resolved
-
-
-def load_samples(roots: list[tuple[str, Path]], input_kind: str) -> tuple[list[Sample], list[str]]:
-    extensions = IMAGE_EXTENSIONS if input_kind == "image" else {".npy", ".npz"}
-    entries: list[tuple[Path, str, str]] = []
-    class_names: set[str] = set()
-    for source, root in roots:
-        for folder in sorted(path for path in root.iterdir() if path.is_dir()):
-            label = canonical_class(folder.name)
-            class_names.add(label)
-            for path in sorted(folder.rglob("*")):
-                if path.is_file() and path.suffix.lower() in extensions:
-                    entries.append((path, label, source))
-    classes = [name for name in CLASS_ORDER if name in class_names]
-    classes.extend(sorted(class_names - set(classes)))
-    if len(classes) < 2:
-        raise ValueError(f"Potrzebne są co najmniej 2 klasy, znaleziono: {classes}")
-    label_index = {name: index for index, name in enumerate(classes)}
-    samples = [Sample(path, label_index[label], source) for path, label, source in entries]
+                if label not in CLASS_ORDER:
+                    raise ValueError(f"Nieznana klasa w {path}")
+                digest = hashlib.sha256(path.read_bytes()).hexdigest()
+                if seen.setdefault(digest, label) != label:
+                    raise ValueError(f"Identyczne pliki mają sprzeczne klasy w {path}")
+                hashes.append(digest)
+                samples.append(Sample(path, CLASS_ORDER.index(label), key))
+            if key == SYNTHETIC_DATASET and len(samples) == class_start:
+                raise ValueError(f"Brak obrazów syntetycznych w {image_dir}")
+        if before == len(samples):
+            raise ValueError(f"Brak zdjęć w {root}")
+        print(f"{key} — {len(samples)-before} zdjęć", flush=True)
     if not samples:
-        raise ValueError("Nie znaleziono plików wejściowych w katalogach klas.")
-    return samples, classes
+        raise ValueError("Brak lokalnych zdjęć. Sprawdź --data-root i --no-download.")
+    return samples, hashes
 
 
-def content_hash(path: Path) -> str:
-    digest = hashlib.sha1()
-    try:
-        with path.open("rb") as stream:
-            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-                digest.update(chunk)
-        return digest.hexdigest()
-    except OSError:
-        return str(path.resolve())
-
-
-def split_samples(samples: list[Sample], seed: int) -> tuple[list[int], list[int], list[int]]:
+def split_samples(samples: list[Sample], hashes, seed: int) -> tuple[list[int], list[int], list[int]]:
     """Split stratyfikowany; identyczne pliki nie trafiają do różnych części."""
     groups_by_class: dict[int, dict[str, list[int]]] = {}
     for index, sample in enumerate(samples):
-        groups_by_class.setdefault(sample.label, {}).setdefault(content_hash(sample.path), []).append(index)
+        groups_by_class.setdefault(sample.label, {}).setdefault(hashes[index], []).append(index)
     splits: list[list[int]] = [[], [], []]
     for label, groups in sorted(groups_by_class.items()):
         keys = sorted(groups)
@@ -537,29 +284,114 @@ def split_samples(samples: list[Sample], seed: int) -> tuple[list[int], list[int
     return tuple(splits)  # type: ignore[return-value]
 
 
+
+def rgb(path, size):
+    import cv2
+    bgr = cv2.imread(str(path), cv2.IMREAD_COLOR)
+    if bgr is None:
+        raise ValueError(f"Nie można odczytać {path}")
+    return cv2.resize(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB), (size, size))
+
+
+def draw(image, xyz):
+    import cv2
+    h, w = image.shape[:2]
+    points = [tuple(map(int, point)) for point in
+              np.clip(xyz[:, :2] * [w, h], 0, [w-1, h-1])]
+    for a, b in HAND_CONNECTIONS:
+        cv2.line(image, points[a], points[b], (0, 255, 0), 2, cv2.LINE_AA)
+    for point in points:
+        cv2.circle(image, point, 5, (255, 0, 0), -1, cv2.LINE_AA)
+    return image
+
+
+def validate_xyz(xyz, path):
+    if xyz.shape != (21, 3) or not np.isfinite(xyz).all():
+        raise ValueError(f"Oczekiwano 21 poprawnych trójek XYZ w {path}")
+    return xyz.astype(np.float32, copy=False)
+
+
+def detector_options(args):
+    import cv2
+    import mediapipe as mp
+    task = args.landmarker_model
+    if task is None:
+        local = Path(__file__).with_name("hand_landmarker.task")
+        if local.is_file():
+            task = local
+        elif args.no_download:
+            task = args.data_root / "models" / "hand_landmarker.task"
+    model = get_hand_landmarker_path(args.data_root, task)
+    version = hashlib.sha256(model.read_bytes()).hexdigest()[:16]
+    tag = f"v2-{args.size}-{mp.__version__}-{version}"
+    args.detector = tag
+    options = mp.tasks.vision.HandLandmarkerOptions(
+        base_options=mp.tasks.BaseOptions(model_asset_path=str(model)),
+        running_mode=mp.tasks.vision.RunningMode.IMAGE,
+        num_hands=1, min_hand_detection_confidence=0.5, min_hand_presence_confidence=0.5)
+    return mp, options
+
+
+def prepare(args, samples, hashes, need_png):
+    mp, options = detector_options(args)
+    tag = args.detector
+    coords, overlays = [], []
+    with mp.tasks.vision.HandLandmarker.create_from_options(options) as detector:
+        for i, (sample, digest) in enumerate(zip(samples, hashes), 1):
+            rel = Path(tag) / sample.source / CLASS_ORDER[sample.label] / digest
+            xyz_file = (args.data_root / "coordinates" / rel).with_suffix(".npy")
+            png = (args.data_root / "mediapipe" / rel).with_suffix(".png")
+            missing = xyz_file.with_suffix(".no_hand")
+            image = None
+            if args.reprocess_mediapipe or not (xyz_file.exists() or missing.exists()):
+                image = rgb(sample.path, args.size)
+                hands = detector.detect(mp.Image(image_format=mp.ImageFormat.SRGB,
+                                                  data=image)).hand_landmarks
+                xyz_file.parent.mkdir(parents=True, exist_ok=True)
+                png.unlink(missing_ok=True)
+                if hands:
+                    xyz = validate_xyz(np.array([(p.x, p.y, p.z) for p in hands[0]]), sample.path)
+                    tmp = xyz_file.with_suffix(".tmp")
+                    with tmp.open("wb") as stream:
+                        np.save(stream, xyz)
+                    tmp.replace(xyz_file)
+                    missing.unlink(missing_ok=True)
+                else:
+                    xyz_file.unlink(missing_ok=True)
+                    missing.touch()
+            found = xyz_file.is_file()
+            if found and need_png and not png.is_file():
+                xyz = validate_xyz(np.load(xyz_file, allow_pickle=False), xyz_file)
+                if image is None:
+                    image = rgb(sample.path, args.size)
+                png.parent.mkdir(parents=True, exist_ok=True)
+                tmp = png.with_suffix(".tmp")
+                Image.fromarray(draw(image, xyz)).save(tmp, format="PNG")
+                tmp.replace(png)
+            coords.append(Sample(xyz_file, sample.label, sample.source) if found else None)
+            overlays.append(Sample(png, sample.label, sample.source) if found and need_png else None)
+            if i % 1000 == 0 or i == len(samples):
+                print(f"MediaPipe {i}/{len(samples)}", flush=True)
+    return coords, overlays
+
+
 class ASLDataset(Dataset):
-    def __init__(self, samples: list[Sample], indices: Iterable[int], input_kind: str,
-                 transform: transforms.Compose | None = None):
-        self.samples, self.indices = samples, list(indices)
-        self.input_kind, self.transform = input_kind, transform
+    def __init__(self, samples, indices, transform, size):
+        self.items = [samples[i] for i in indices]
+        self.transform, self.size = transform, size
 
-    def __len__(self) -> int:
-        return len(self.indices)
+    def __len__(self):
+        return len(self.items)
 
-    def __getitem__(self, index: int) -> tuple[torch.Tensor, int]:
-        sample = self.samples[self.indices[index]]
-        if self.input_kind == "image":
-            with Image.open(sample.path) as image:
-                value: Any = image.convert("RGB")
-            if self.transform is not None:
-                value = self.transform(value)
+    def __getitem__(self, index):
+        item = self.items[index]
+        if self.transform is None:
+            xyz = validate_xyz(np.load(item.path, allow_pickle=False), item.path)
+            value = torch.from_numpy(xyz.reshape(63))
         else:
-            array = np.load(sample.path, allow_pickle=False)
-            if isinstance(array, np.lib.npyio.NpzFile):
-                key = next((name for name in ("coordinates", "landmarks", "features") if name in array), array.files[0])
-                array = array[key]
-            value = torch.as_tensor(np.asarray(array, dtype=np.float32).reshape(-1))
-        return value, sample.label
+            with Image.open(item.path) as source:
+                value = self.transform(source.convert("RGB"))
+        return value, item.label
 
 
 def make_transforms(
@@ -596,7 +428,7 @@ def load_model_spec(model_id: str, models_root: Path) -> tuple[dict[str, Any], A
     if not path.is_file():
         raise FileNotFoundError(
             f"Brak {path}. Dodaj opis modelu model_spec.py; kontrakt jest opisany "
-            "w docstringu na początku train_models.py."
+            "w docstringu na początku train_models_v2.py."
         )
     module_spec = importlib.util.spec_from_file_location(f"asl_model_{model_id}", path)
     if module_spec is None or module_spec.loader is None:
@@ -617,6 +449,57 @@ def load_model_spec(model_id: str, models_root: Path) -> tuple[dict[str, Any], A
     if not callable(getattr(module, "build_model", None)):
         raise ValueError(f"{path} musi udostępniać build_model(num_classes, input_shape).")
     return spec, module
+
+
+
+class LandmarkNet(nn.Module):
+    """Kolejność punktów MediaPipe od 0 do 20, po trzy cechy na krok."""
+    def __init__(self, cell, classes):
+        super().__init__()
+        self.rnn = cell(3, 128, batch_first=True)
+        self.head = nn.Linear(128, classes)
+
+    def forward(self, x):
+        sequence, _ = self.rnn(x.reshape(-1, 21, 3))
+        return self.head(sequence[:, -1])
+
+
+def builtin(model_id, num_classes, input_shape):
+    from torchvision import models
+    if model_id in MODEL_GROUPS["coordinates"]:
+        cell = nn.GRU if model_id == "gru_landmarks" else nn.LSTM
+        return LandmarkNet(cell, num_classes)
+    arch = model_id.rsplit("_", 1)[0]
+    if arch == "resnet18":
+        return models.resnet18(weights=None, num_classes=num_classes)
+    if arch == "squeezenet":
+        return models.squeezenet1_1(weights=None, num_classes=num_classes)
+    if arch == "mobilenet_v2":
+        base = models.mobilenet_v2(weights=None)
+        base.classifier = nn.Sequential(nn.Linear(base.last_channel, 512), nn.ReLU(),
+                                        nn.Dropout(0.4), nn.Linear(512, num_classes))
+        return base
+    layers = []
+    for a, b in zip((3, 16, 32, 64, 128), (16, 32, 64, 128, 256)):
+        layers.extend([nn.Conv2d(a, b, 3, padding=1), nn.BatchNorm2d(b),
+                       nn.ReLU(), nn.MaxPool2d(2)])
+    return nn.Sequential(*layers, nn.AdaptiveAvgPool2d(1), nn.Flatten(), nn.Linear(256, num_classes))
+
+
+def architecture(model_id, root):
+    from functools import partial
+    group = next(g for g, ids in MODEL_GROUPS.items() if model_id in ids)
+    view = "plain" if group == "raw" else group
+    kind = "coordinates" if group == "coordinates" else "image"
+    if (root / model_id / "model_spec.py").is_file():
+        spec, module = load_model_spec(model_id, root)
+        if (spec["view"], spec["input_kind"]) != (view, kind):
+            raise ValueError(f"Niezgodny rodzaj danych w {model_id}")
+        return spec, module
+    spec = dict(id=model_id, group=group, view=view, input_kind=kind)
+    if kind == "image":
+        spec["normalization"] = "imagenet"
+    return spec, SimpleNamespace(build_model=partial(builtin, model_id))
 
 
 def evaluate(model: nn.Module, loader: DataLoader, criterion: nn.Module,
@@ -645,279 +528,83 @@ def save_checkpoint(path: Path, model: nn.Module, metadata: dict[str, Any]) -> N
     temporary.replace(path)
 
 
-def load_evaluation_checkpoint(path: Path) -> tuple[dict[str, torch.Tensor], list[str] | None]:
-    checkpoint = torch.load(path, map_location="cpu", weights_only=False)
-    classes = None
-    if isinstance(checkpoint, dict):
-        classes = checkpoint.get("classes")
-        for key in ("model_state_dict", "state_dict"):
-            if key in checkpoint:
-                checkpoint = checkpoint[key]
-                break
-    if not isinstance(checkpoint, dict):
-        raise ValueError(f"Checkpoint nie zawiera słownika wag: {path}")
-    return checkpoint, list(classes) if classes else None
 
+def save_confusion(folder, name, matrix, columns, title):
+    """Zapisz liczebności i wykres bez potrzeby uruchamiania okna graficznego."""
+    from matplotlib.figure import Figure
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
 
-def list_evaluation_images(data_dir: Path, classes: list[str]) -> list[tuple[Path, str]]:
-    items = []
-    for path in sorted(data_dir.glob("*/*")):
-        if not path.is_file() or path.suffix.lower() not in IMAGE_EXTENSIONS:
-            continue
-        class_name = canonical_class(path.parent.name)
-        if class_name in classes:
-            items.append((path, class_name))
-    return items
-
-
-def plot_confusion_matrix(
-    matrix: np.ndarray,
-    row_labels: list[str],
-    column_labels: list[str],
-    title: str,
-    path: Path,
-) -> None:
-    try:
-        import matplotlib
-        matplotlib.use("Agg")
-        import matplotlib.pyplot as plt
-    except ImportError as exc:
-        raise RuntimeError(
-            "Brak matplotlib. Zainstaluj matplotlib, aby zapisać macierz pomyłek PNG."
-        ) from exc
-    normalized = matrix / np.maximum(matrix.sum(axis=1, keepdims=True), 1)
-    figure, axis = plt.subplots(figsize=(max(10, len(column_labels) * 0.55),
-                                        max(8, len(row_labels) * 0.48)))
-    axis.imshow(normalized, cmap="Blues", vmin=0, vmax=1)
-    axis.set_xticks(range(len(column_labels)))
-    axis.set_xticklabels(column_labels, rotation=90)
-    axis.set_yticks(range(len(row_labels)))
-    axis.set_yticklabels(row_labels)
-    axis.set_xlabel("przewidziana klasa")
-    axis.set_ylabel("prawdziwa klasa")
-    axis.set_title(title)
-    for row in range(matrix.shape[0]):
-        for column in range(matrix.shape[1]):
-            if matrix[row, column]:
-                axis.text(
-                    column, row, int(matrix[row, column]),
-                    ha="center", va="center", fontsize=7,
-                    color="white" if normalized[row, column] > 0.5 else "black",
-                )
-    figure.tight_layout()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    figure.savefig(path, dpi=150)
-    plt.close(figure)
-
-
-def evaluate_checkpoint(
-    model_id: str,
-    checkpoint_path: Path,
-    data_dir: Path,
-    models_root: Path,
-    data_root: Path,
-    output_prefix: Path,
-    image_size: int = IMAGE_SIZE,
-    skeleton: bool = False,
-    hand_model: Path | None = None,
-    num_hands: int = 1,
-) -> dict[str, Any]:
-    if image_size < 1:
-        raise ValueError("--size musi być większe od zera.")
-    if num_hands < 1:
-        raise ValueError("--num-hands musi być większe od zera.")
-    if not checkpoint_path.is_file():
-        raise FileNotFoundError(f"Nie znaleziono checkpointu: {checkpoint_path}")
-    if not data_dir.is_dir():
-        raise FileNotFoundError(f"Nie znaleziono katalogu testowego: {data_dir}")
-
-    spec, module = load_model_spec(model_id, models_root)
-    if spec["input_kind"] != "image":
-        raise ValueError("Ocena z testV2.py obsługuje modele obrazowe, nie modele współrzędnych.")
-    state_dict, checkpoint_classes = load_evaluation_checkpoint(checkpoint_path)
-    classes = checkpoint_classes or CLASS_ORDER.copy()
-    input_shape = (3, image_size, image_size)
-    model = module.build_model(num_classes=len(classes), input_shape=input_shape)
-    model.load_state_dict(state_dict)
-    device = torch.device("cuda" if torch.cuda.is_available() else
-                          ("mps" if torch.backends.mps.is_available() else "cpu"))
-    model.to(device).eval()
-    _, eval_transform = make_transforms(
-        spec.get("normalization", "imagenet"), False, image_size=image_size,
-    )
-
-    items = list_evaluation_images(data_dir, classes)
-    if not items:
-        raise ValueError(f"Nie znaleziono zdjęć klas modelu w {data_dir}")
-    present = [class_name for class_name in classes
-               if any(label == class_name for _, label in items)]
-    columns = classes + ([NO_HAND_LABEL] if skeleton else [])
-    matrix = np.zeros((len(present), len(columns)), dtype=np.int64)
-    rows: list[tuple[str, str, str, str, int]] = []
-
-    landmarker = None
-    if skeleton:
-        try:
-            import mediapipe as mp
-        except ImportError as exc:
-            raise RuntimeError("Brak mediapipe. Zainstaluj mediapipe dla oceny ze szkieletem.") from exc
-        landmarker_path = get_hand_landmarker_path(data_root, hand_model)
-        options = mp.tasks.vision.HandLandmarkerOptions(
-            base_options=mp.tasks.BaseOptions(
-                model_asset_buffer=landmarker_path.read_bytes(),
-            ),
-            running_mode=mp.tasks.vision.RunningMode.IMAGE,
-            num_hands=num_hands,
-            min_hand_detection_confidence=0.5,
-            min_hand_presence_confidence=0.5,
-        )
-        landmarker = mp.tasks.vision.HandLandmarker.create_from_options(options)
-
-    try:
-        with torch.inference_mode():
-            for index, (path, true_label) in enumerate(items, 1):
-                try:
-                    with Image.open(path) as source:
-                        image = source.convert("RGB").resize(
-                            (image_size, image_size), Image.Resampling.BILINEAR,
-                        )
-                except Exception as exc:
-                    print(f"[evaluate] Pomijam nieczytelny plik {path}: {exc}")
-                    continue
-                if skeleton:
-                    import mediapipe as mp
-                    hands = landmarker.detect(mp.Image(
-                        image_format=mp.ImageFormat.SRGB,
-                        data=np.ascontiguousarray(np.asarray(image)),
-                    )).hand_landmarks
-                    if not hands:
-                        predicted_label, confidence = NO_HAND_LABEL, 0.0
-                    else:
-                        image = _draw_hand_skeleton(image, hands)
-                        probabilities = torch.softmax(
-                            model(eval_transform(image).unsqueeze(0).to(device)), dim=1,
-                        )[0]
-                        prediction = int(probabilities.argmax().item())
-                        predicted_label = classes[prediction]
-                        confidence = float(probabilities[prediction].item())
-                else:
-                    probabilities = torch.softmax(
-                        model(eval_transform(image).unsqueeze(0).to(device)), dim=1,
-                    )[0]
-                    prediction = int(probabilities.argmax().item())
-                    predicted_label = classes[prediction]
-                    confidence = float(probabilities[prediction].item())
-                correct = predicted_label == true_label or (
-                    predicted_label == NO_HAND_LABEL and true_label == "nothing"
-                )
-                matrix[present.index(true_label), columns.index(predicted_label)] += 1
-                rows.append((path.name, true_label, predicted_label, f"{confidence:.3f}", int(correct)))
-                if index % 100 == 0 or index == len(items):
-                    print(f"[evaluate] {index}/{len(items)}", flush=True)
-    finally:
-        if landmarker is not None:
-            landmarker.close()
-
-    total = len(rows)
-    if total == 0:
-        raise ValueError("Nie udało się przetworzyć żadnego zdjęcia testowego.")
-    correct_total = sum(row[4] for row in rows)
-    classified = [row for row in rows if row[2] != NO_HAND_LABEL]
-    print(f"\n[evaluate] accuracy końcowe: {correct_total / total:.3f} ({correct_total}/{total})")
-    if skeleton:
-        classified_correct = sum(row[1] == row[2] for row in classified)
-        print(f"[evaluate] accuracy dla wykrytych dłoni: "
-              f"{classified_correct / max(len(classified), 1):.3f} "
-              f"({classified_correct}/{len(classified)})")
-        print(f"[evaluate] brak wykrytej dłoni: {total - len(classified)} zdjęć")
-
-    report = []
-    for class_name in present:
-        tp = sum(1 for row in rows if row[1] == class_name and row[4])
-        support = sum(1 for row in rows if row[1] == class_name)
-        predicted_count = sum(1 for row in rows if row[2] == class_name)
-        if class_name == "nothing":
-            predicted_count += sum(1 for row in rows if row[2] == NO_HAND_LABEL)
-        precision = tp / predicted_count if predicted_count else 0.0
-        recall = tp / support if support else 0.0
-        f1 = 2 * precision * recall / (precision + recall) if precision + recall else 0.0
-        report.append((class_name, precision, recall, f1, support))
-        print(f"{class_name:8s} precision={precision:.2f} recall={recall:.2f} "
-              f"f1={f1:.2f} n={support}")
-
-    output_prefix.parent.mkdir(parents=True, exist_ok=True)
-    plot_confusion_matrix(
-        matrix, present, columns,
-        f"{checkpoint_path.name} | accuracy {correct_total / total:.3f}",
-        Path(f"{output_prefix}_macierz.png"),
-    )
-    with Path(f"{output_prefix}_macierz.csv").open("w", newline="", encoding="utf-8") as stream:
+    with (folder / f"{name}.csv").open("w", newline="", encoding="utf-8") as stream:
         writer = csv.writer(stream)
-        writer.writerow(["prawdziwa\\przewidziana"] + columns)
-        for class_name, row in zip(present, matrix):
-            writer.writerow([class_name] + row.tolist())
-    with Path(f"{output_prefix}_raport.csv").open("w", newline="", encoding="utf-8") as stream:
+        writer.writerow(["true/predicted", *columns])
+        for label, row in zip(CLASS_ORDER, matrix):
+            writer.writerow([label, *row.tolist()])
+
+    fractions = matrix / np.maximum(matrix.sum(axis=1, keepdims=True), 1)
+    fig = Figure(figsize=(17, 15), layout="constrained")
+    FigureCanvasAgg(fig)
+    ax = fig.subplots()
+    heatmap = ax.imshow(fractions, vmin=0, vmax=1, cmap="Blues")
+    ax.set_xticks(range(len(columns)), labels=columns, rotation=90)
+    ax.set_yticks(range(len(CLASS_ORDER)), labels=CLASS_ORDER)
+    ax.set_xlabel("Wynik rozpoznania")
+    ax.set_ylabel("Klasa rzeczywista")
+    ax.set_title(f"{folder.name} — {title} | zbiór testowy, n = {matrix.sum()}", pad=15)
+    for i, j in zip(*matrix.nonzero()):
+        ax.text(j, i, str(matrix[i, j]), ha="center", va="center", fontsize=8,
+                color="white" if fractions[i, j] > 0.55 else "black")
+    fig.colorbar(heatmap, ax=ax, shrink=0.75, label="Udział w klasie rzeczywistej")
+    fig.savefig(folder / f"{name}.png", dpi=160)
+    fig.clear()
+
+
+@torch.inference_mode()
+def final_metrics(model, loader, device, indices, missing, path):
+    """Każdy wiersz odpowiada ID z manifestu, także gdy detekcja zawiodła."""
+    model.eval()
+    n = len(CLASS_ORDER)
+    classifier = np.zeros((n, n), dtype=np.int64)
+    columns = [*CLASS_ORDER, "UNKNOWN", "NO HAND"]
+    pipeline = np.zeros((n, len(columns)), dtype=np.int64)
+    cursor = hits = accepted = top1 = 0
+    loss = 0.0
+    with path.open("w", newline="", encoding="utf-8") as stream:
         writer = csv.writer(stream)
-        writer.writerow(["klasa", "precision", "recall", "f1", "n"])
-        writer.writerows(
-            [(name, f"{precision:.3f}", f"{recall:.3f}", f"{f1:.3f}", count)
-             for name, precision, recall, f1, count in report]
-        )
-    with Path(f"{output_prefix}_predykcje.csv").open("w", newline="", encoding="utf-8") as stream:
-        writer = csv.writer(stream)
-        writer.writerow(["plik", "prawdziwa", "przewidziana", "pewnosc", "poprawnie"])
-        writer.writerows(rows)
-    result = {
-        "model_id": model_id,
-        "checkpoint": str(checkpoint_path),
-        "data": str(data_dir),
-        "skeleton": skeleton,
-        "accuracy": correct_total / total,
-        "samples": total,
-        "output_prefix": str(output_prefix),
-    }
-    print(f"[evaluate] Zapisano {output_prefix}_macierz.png, _macierz.csv, "
-          f"_raport.csv i _predykcje.csv")
-    return result
+        writer.writerow(["id", "true", "prediction", "confidence", "correct"])
+        for i, label in missing:
+            pipeline[label, -1] += 1
+            writer.writerow([i, CLASS_ORDER[label], "NO HAND", "", 0])
+        for x, y in loader:
+            logits = model(x.to(device))
+            loss += nn.functional.cross_entropy(logits, y.to(device), reduction="sum").item()
+            conf, pred = logits.float().softmax(1).max(1)
+            if not torch.isfinite(conf).all():
+                raise ValueError("Niepoprawne wartości softmax")
+            for label, guess, prob in zip(y.tolist(), pred.tolist(), conf.tolist()):
+                ok = prob >= THRESHOLD
+                classifier[label, guess] += 1
+                pipeline[label, guess if ok else -2] += 1
+                top1 += guess == label
+                accepted += ok
+                hits += ok and guess == label
+                writer.writerow([indices[cursor], CLASS_ORDER[label],
+                                 CLASS_ORDER[guess] if ok else "UNKNOWN", prob,
+                                 int(ok and guess == label)])
+                cursor += 1
+    total = cursor + len(missing)
+    save_confusion(path.parent, "test_classifier", classifier, CLASS_ORDER,
+                   "Macierz pomyłek klasyfikatora (top-1)")
+    save_confusion(path.parent, "test_pipeline", pipeline, columns,
+                   f"Macierz pomyłek całego toru (próg {THRESHOLD:.0%})")
+    return dict(N=total, M=cursor, K=len(missing), unknown=cursor-accepted,
+                accepted=accepted, correct=hits, pipeline_accuracy=hits/total,
+                accepted_accuracy=hits/accepted if accepted else None,
+                classifier_top1=top1/cursor if cursor else None,
+                test_loss=loss/cursor if cursor else None)
 
 
-def train_one(args: argparse.Namespace, model_id: str) -> dict[str, Any]:
-    seed_everything(args.seed)
-    spec, module = load_model_spec(model_id, args.models_root)
-    roots = get_dataset_roots(
-        spec,
-        args.data_root,
-        args.include_synthetic,
-        not args.no_download,
-        landmarker_model=args.landmarker_model,
-        force_mediapipe=args.reprocess_mediapipe,
-    )
-    samples, classes = load_samples(roots, spec["input_kind"])
-    train_ids, val_ids, test_ids = split_samples(samples, args.seed)
-    if not train_ids or not val_ids or not test_ids:
-        raise ValueError("Dataset za mały: train, validation i test muszą być niepuste.")
-
-    train_tf = eval_tf = None
-    if spec["input_kind"] == "image":
-        train_tf, eval_tf = make_transforms(spec.get("normalization", "imagenet"), args.horizontal_flip)
-        input_shape = (3, IMAGE_SIZE, IMAGE_SIZE)
-    else:
-        feature = np.load(samples[train_ids[0]].path, allow_pickle=False)
-        if isinstance(feature, np.lib.npyio.NpzFile):
-            key = next((name for name in ("coordinates", "landmarks", "features") if name in feature), feature.files[0])
-            feature = feature[key]
-        input_shape = tuple(np.asarray(feature).reshape(-1).shape)
-
-    train_ds = ASLDataset(samples, train_ids, spec["input_kind"], train_tf)
-    val_ds = ASLDataset(samples, val_ids, spec["input_kind"], eval_tf)
-    test_ds = ASLDataset(samples, test_ids, spec["input_kind"], eval_tf)
-    workers = min(args.workers, os.cpu_count() or 1)
-    loader_args = {"batch_size": args.batch_size, "num_workers": workers,
-                   "pin_memory": torch.cuda.is_available(), "persistent_workers": workers > 0}
-    train_loader = DataLoader(train_ds, shuffle=True, **loader_args)
-    val_loader = DataLoader(val_ds, shuffle=False, **loader_args)
-    test_loader = DataLoader(test_ds, shuffle=False, **loader_args)
-
+def build_training(args, module, input_shape):
+    classes = CLASS_ORDER
     device = torch.device("cuda" if torch.cuda.is_available() else
                           ("mps" if torch.backends.mps.is_available() else "cpu"))
     model = module.build_model(num_classes=len(classes), input_shape=input_shape).to(device)
@@ -929,21 +616,97 @@ def train_one(args: argparse.Namespace, model_id: str) -> dict[str, Any]:
     scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
         optimizer, mode="min", factor=0.1, patience=2,
     )
+    return device, model, criterion, optimizer, scheduler
+
+
+def preflight(args, mid):
+    seed_everything(args.seed)
+    spec, module = architecture(mid, args.models_root)
+    shape = (63,)
+    if spec["input_kind"] == "image":
+        make_transforms(spec.get("normalization", "imagenet"), args.horizontal_flip, args.size)
+        shape = (3, args.size, args.size)
+    device, model, criterion, optimizer, _ = build_training(args, module, shape)
+    model.train()
+    logits = model(torch.zeros((2, *shape), device=device))
+    if logits.shape != (2, len(CLASS_ORDER)) or not torch.isfinite(logits).all():
+        raise ValueError(f"Oczekiwano skończonych logitów (2, {len(CLASS_ORDER)})")
+    criterion(logits, torch.zeros(2, dtype=torch.long, device=device)).backward()
+    if not any(p.grad is not None for group in optimizer.param_groups for p in group["params"]):
+        raise ValueError("Brak gradientów dla optymalizatora")
+    print(f"[OK] {mid} {device} {shape}", flush=True)
+
+
+def train_one(args, model_id, views, splits):
+    seed_everything(args.seed)
+    spec, module = architecture(model_id, args.models_root)
+    samples = views[spec["view"]]
+    classes = CLASS_ORDER
+    train_ids, val_ids, test_ids = [[i for i in part if samples[i] is not None]
+                                   for part in splits]
+    missing = [(i, views["plain"][i].label) for i in splits[2] if samples[i] is None]
+    if not train_ids or not val_ids:
+        raise ValueError("Brak próbek treningowych lub walidacyjnych po detekcji.")
+    train_tf = eval_tf = None
+    input_shape = (63,)
+    if spec["input_kind"] == "image":
+        train_tf, eval_tf = make_transforms(spec.get("normalization", "imagenet"),
+                                             args.horizontal_flip, args.size)
+        input_shape = (3, args.size, args.size)
+    train_ds = ASLDataset(samples, train_ids, train_tf, args.size)
+    val_ds = ASLDataset(samples, val_ids, eval_tf, args.size)
+    test_ds = ASLDataset(samples, test_ids, eval_tf, args.size)
+    workers = min(args.workers, os.cpu_count() or 1)
+    loader_args = {"batch_size": args.batch_size, "num_workers": workers,
+                   "pin_memory": torch.cuda.is_available(), "persistent_workers": False}
+    train_loader = DataLoader(train_ds, shuffle=True, **loader_args)
+    val_loader = DataLoader(val_ds, shuffle=False, **loader_args)
+    test_loader = DataLoader(test_ds, shuffle=False, **loader_args)
+
+    device, model, criterion, optimizer, scheduler = build_training(args, module, input_shape)
     checkpoint_path = args.output_dir / model_id / "best_model.pth"
     metadata = {
-        "model_id": model_id, "classes": classes, "image_size": IMAGE_SIZE,
+        "model_id": model_id, "classes": classes, "image_size": args.size,
         "input_kind": spec["input_kind"], "view": spec["view"],
-        "normalization": spec.get("normalization"),
+        "normalization": spec.get("normalization", "imagenet") if train_tf else None,
         "split": {"train": len(train_ids), "validation": len(val_ids), "test": len(test_ids)},
-        "sources": {name: str(root) for name, root in roots}, "seed": args.seed,
+        "input_shape": input_shape, "threshold": THRESHOLD, "detector": None if spec["view"] == "plain" else args.detector,
+        "architecture": getattr(module, "__file__", "builtin"), "test_total": len(splits[2]), "seed": args.seed,
     }
     best_loss, best_epoch, stale_epochs = float("inf"), 0, 0
     started = time.time()
     print(f"\n[{model_id}] device={device}, input={input_shape}, classes={len(classes)}")
-    print(f"[{model_id}] train/val/test={len(train_ids)}/{len(val_ids)}/{len(test_ids)}; "
-          f"sources={', '.join(name for name, _ in roots)}")
+    print("Train, val, test po filtracji", len(train_ids), len(val_ids), len(test_ids))
+    checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
+    history = checkpoint_path.parent / "history.csv"
+    last = history.with_name("last.pth")
+    records = []
+    elapsed = 0.0
+    if args.resume and last.is_file():
+        state = torch.load(last, map_location="cpu", weights_only=True)
+        if state["signature"] != args.signatures[model_id] or state["split"] != metadata["split"]:
+            raise ValueError("Niezgodny checkpoint lub podział danych")
+        model.load_state_dict(state["model_state_dict"])
+        optimizer.load_state_dict(state["optimizer"])
+        scheduler.load_state_dict(state["scheduler"])
+        best_epoch, best_loss = state["best_epoch"], state["best_val_loss"]
+        stale_epochs, records = state["stale_epochs"], state["history"]
+        elapsed = state["seconds"]
+        if not checkpoint_path.is_file():
+            raise FileNotFoundError(checkpoint_path)
+        print(f"[{model_id}] Wczytano epokę {len(records)}", flush=True)
+        del state
+    (history.parent / "completed.json").unlink(missing_ok=True)
+    with history.open("w", newline="") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(["epoch", "train_loss", "train_accuracy", "val_loss", "val_accuracy", "lr"])
+        writer.writerows(records)
 
-    for epoch in range(1, args.epochs + 1):
+    for epoch in range(len(records) + 1, args.epochs + 1):
+        if stale_epochs >= args.patience:
+            break
+        # Powtarzalna kolejność próbek i augmentacji także po restarcie.
+        seed_everything((args.seed + epoch) % 2**32)
         model.train()
         train_loss_sum = correct = total = 0
         for inputs, labels in train_loader:
@@ -958,6 +721,11 @@ def train_one(args: argparse.Namespace, model_id: str) -> dict[str, Any]:
             total += labels.size(0)
         train_loss, train_acc = train_loss_sum / total, correct / total
         val_loss, val_acc = evaluate(model, val_loader, criterion, device)
+        if not np.isfinite([train_loss, val_loss]).all():
+            raise ValueError("Nieskończona strata lub NaN")
+        with history.open("a", newline="") as stream:
+            records.append([epoch, train_loss, train_acc, val_loss, val_acc, optimizer.param_groups[0]["lr"]])
+            csv.writer(stream).writerow(records[-1])
         scheduler.step(val_loss)
         print(f"[{model_id}] epoch {epoch:03d}/{args.epochs} | "
               f"train loss={train_loss:.4f} acc={train_acc:.4f} | "
@@ -970,172 +738,298 @@ def train_one(args: argparse.Namespace, model_id: str) -> dict[str, Any]:
             })
         else:
             stale_epochs += 1
+        save_checkpoint(last, model, {
+            **metadata, "epoch": epoch, "history": records, "optimizer": optimizer.state_dict(),
+            "scheduler": scheduler.state_dict(), "stale_epochs": stale_epochs,
+            "best_epoch": best_epoch, "best_val_loss": best_loss,
+            "seconds": elapsed + time.time() - started, "signature": args.signatures[model_id],
+        })
         if stale_epochs >= args.patience:
             print(f"[{model_id}] early stopping: {args.patience} epok bez poprawy.")
             break
 
-    checkpoint = torch.load(checkpoint_path, map_location=device, weights_only=False)
-    model.load_state_dict(checkpoint["model_state_dict"])
-    test_loss, test_acc = evaluate(model, test_loader, criterion, device)
-    result = {
-        "model_id": model_id, "best_epoch": best_epoch, "best_val_loss": best_loss,
-        "test_loss": test_loss, "test_accuracy": test_acc,
-        "train_samples": len(train_ids), "validation_samples": len(val_ids),
-        "test_samples": len(test_ids), "checkpoint": str(checkpoint_path),
-        "seconds": round(time.time() - started, 1),
-    }
-    metrics_path = checkpoint_path.parent / "metrics.json"
-    metrics_path.write_text(json.dumps(result, indent=2, ensure_ascii=False) + "\n")
-    print(f"[{model_id}] best epoch={best_epoch}, test acc={test_acc:.4f}; {checkpoint_path}")
-    if args.test_data is not None:
-        output_prefix = args.test_out or (checkpoint_path.parent / "external_test")
-        if args.command != "one" and args.test_out is not None:
-            output_prefix = Path(f"{output_prefix}_{model_id}")
-        evaluate_checkpoint(
-            model_id=model_id,
-            checkpoint_path=checkpoint_path,
-            data_dir=args.test_data,
-            models_root=args.models_root,
-            data_root=args.data_root,
-            output_prefix=output_prefix,
-            image_size=args.test_size,
-            skeleton=args.test_skeleton,
-            hand_model=args.test_hand_model,
-            num_hands=args.test_num_hands,
-        )
+
+    best = torch.load(checkpoint_path, map_location="cpu", weights_only=True)
+    model.load_state_dict(best["model_state_dict"])
+    metrics = final_metrics(model, test_loader, device, test_ids, missing,
+                            checkpoint_path.parent / "predictions.csv")
+    result = dict(model_id=model_id, best_epoch=best_epoch, best_val_loss=best_loss,
+                  best_val_accuracy=best["best_val_accuracy"], seconds=elapsed+time.time()-started,
+                  train_samples=len(train_ids), val_samples=len(val_ids), **metrics)
+    (checkpoint_path.parent / "metrics.json").write_text(json.dumps(result, indent=2))
+    atomic_json(checkpoint_path.parent / "completed.json", {"signature": args.signatures[model_id]})
+    print(model_id, result)
     return result
 
 
-def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Wspólny trening modeli ASL: split 70/15/15.")
+def parse_args():
+    parser = argparse.ArgumentParser(description="Przygotowanie danych i trening ASL")
     commands = parser.add_subparsers(dest="command", required=True)
-    one = commands.add_parser("one", help="Trenuj pojedynczy model.")
+    prep = commands.add_parser("prepare", help="Przygotuj wszystkie reprezentacje")
+    one = commands.add_parser("one", help="Trenuj wybrany model")
     one.add_argument("--model", choices=MODEL_IDS, required=True)
-    group = commands.add_parser("group", help="Trenuj grupę 4, 4 albo 2 modeli.")
-    group.add_argument("--group", choices=tuple(MODEL_GROUPS), required=True)
-    all_command = commands.add_parser("all", help="Trenuj wszystkie 10 modeli.")
-    evaluate = commands.add_parser(
-        "evaluate",
-        help="Oceń istniejący checkpoint na zewnętrznym katalogu testowym i zapisz raporty.",
-    )
-    evaluate.add_argument("--model", choices=MODEL_IDS, required=True,
-                          help="ID modelu; wybiera architekturę przez jego model_spec.py.")
-    evaluate.add_argument("--checkpoint", type=Path, required=True, help="Checkpoint .pth do oceny.")
-    evaluate.add_argument("--data", type=Path, required=True,
-                          help="Katalog testowy z podfolderami klas, np. Test_Alphabet.")
-    evaluate.add_argument("--size", type=int, default=IMAGE_SIZE,
-                          help="Rozmiar wejścia (domyślnie 320).")
-    evaluate.add_argument("--skeleton", action="store_true",
-                          help="Wykrywaj dłoń przez MediaPipe i rysuj szkielet przed predykcją.")
-    evaluate.add_argument("--hand-model", type=Path, default=None,
-                          help="Plik hand_landmarker.task; domyślnie data/models/hand_landmarker.task.")
-    evaluate.add_argument("--num-hands", type=int, default=1,
-                          help="Maksymalna liczba wykrywanych dłoni (domyślnie 1).")
-    evaluate.add_argument("--out", type=Path, default=Path("wyniki"),
-                          help="Prefiks plików wynikowych (domyślnie ./wyniki).")
-    evaluate.add_argument("--models-root", type=Path, default=Path("models"))
-    evaluate.add_argument("--data-root", type=Path, default=Path("data"))
-
-    training_commands = (one, group, all_command)
-    for command in training_commands:
+    group = commands.add_parser("group", help="Trenuj grupę")
+    group.add_argument("--group", choices=MODEL_GROUPS, required=True)
+    commands.add_parser("all", help="Trenuj wszystkie modele kolejno")
+    for command in commands.choices.values():
+        command.add_argument("--size", type=int, choices=(224, 320), default=IMAGE_SIZE)
         command.add_argument("--data-root", type=Path, default=Path("data"))
-        command.add_argument("--models-root", type=Path, default=Path("models"))
-        command.add_argument("--output-dir", type=Path, default=Path("runs"))
+        command.add_argument("--output-dir", type=Path, default=Path("runs_v2"))
+        command.add_argument("--seed", type=int, default=SEED)
         command.add_argument("--include-synthetic", action="store_true",
-                             help="Dodaj zbiór asl-alphabet-synthetic.")
-        command.add_argument("--no-download", action="store_true",
-                             help="Nie pobieraj brakujących zbiorów przez KaggleHub.")
-        command.add_argument("--landmarker-model", type=Path, default=None,
-                             help="Ścieżka do hand_landmarker.task; domyślnie data/models/hand_landmarker.task.")
-        command.add_argument("--reprocess-mediapipe", action="store_true",
-                             help="Wymuś ponowne przygotowanie widoków MediaPipe.")
-        command.add_argument("--test-data", type=Path, default=None,
-                             help="Opcjonalny zewnętrzny zbiór testowy; jego podanie uruchamia raport testV2.")
-        command.add_argument("--test-size", type=int, default=IMAGE_SIZE,
-                             help="Rozmiar obrazów zewnętrznego testu (domyślnie 320).")
-        command.add_argument("--test-skeleton", action="store_true",
-                             help="Nałóż MediaPipe podczas zewnętrznego testu.")
-        command.add_argument("--test-hand-model", type=Path, default=None,
-                             help="Model MediaPipe dla testu; domyślnie data/models/hand_landmarker.task.")
-        command.add_argument("--test-num-hands", type=int, default=1,
-                             help="Liczba dłoni wykrywanych podczas testu (domyślnie 1).")
-        command.add_argument("--test-out", type=Path, default=None,
-                             help="Prefiks raportów testowych; domyślnie runs/<model>/external_test.")
-        command.add_argument("--horizontal-flip", action="store_true",
-                             help="Włącz odbicie poziome w augmentacji zdjęć.")
+                             help="Dodaj wyłącznie rendery z katalogów lit dla liter A–Z.")
+        command.add_argument("--no-download", action="store_true")
+        command.add_argument("--landmarker-model", type=Path)
+        command.add_argument("--reprocess-mediapipe", action="store_true")
+        command.add_argument("--check", action="store_true", help="Sprawdź środowisko i dane bez treningu")
+        if command is prep:
+            continue
+        command.add_argument("--resume", action="store_true", help="Wznów zapisane epoki")
+        command.add_argument("--skip-completed", action="store_true", help="Pomiń gotowe modele")
+        command.add_argument("--run-dir", type=Path, help="Poprzedni katalog z config.json")
+        command.add_argument("--models-root", type=Path, default=Path("../models"))
+        command.add_argument("--horizontal-flip", action="store_true")
+        command.add_argument("--workers", type=int, default=0)
         command.add_argument("--epochs", type=int, default=EPOCHS)
         command.add_argument("--patience", type=int, default=EARLY_STOPPING_PATIENCE)
         command.add_argument("--batch-size", type=int, default=BATCH_SIZE)
         command.add_argument("--learning-rate", type=float, default=LEARNING_RATE)
         command.add_argument("--weight-decay", type=float, default=WEIGHT_DECAY)
-        command.add_argument("--seed", type=int, default=SEED)
-        command.add_argument("--workers", type=int, default=min(4, os.cpu_count() or 1))
     args = parser.parse_args()
-    path_fields = ("data_root", "models_root", "output_dir", "landmarker_model",
-                   "test_data", "test_hand_model", "test_out")
-    for name in path_fields:
-        if hasattr(args, name) and getattr(args, name) is not None:
-            setattr(args, name, getattr(args, name).expanduser().resolve())
-    if args.command == "evaluate":
-        args.checkpoint = args.checkpoint.expanduser().resolve()
-        args.data = args.data.expanduser().resolve()
-        args.out = args.out.expanduser().resolve()
-        if args.hand_model is not None:
-            args.hand_model = args.hand_model.expanduser().resolve()
-        if args.size < 1 or args.num_hands < 1:
-            parser.error("--size i --num-hands muszą być dodatnie.")
-    elif args.epochs < 1 or args.patience < 1 or args.batch_size < 1:
-        parser.error("--epochs, --patience i --batch-size muszą być dodatnie.")
-    if args.command != "evaluate" and args.test_data is not None:
-        if args.test_size < 1 or args.test_num_hands < 1:
-            parser.error("--test-size i --test-num-hands muszą być dodatnie.")
+    for key, value in vars(args).items():
+        if isinstance(value, Path):
+            setattr(args, key, value.expanduser().resolve())
+    if not 0 <= args.seed < 2**32:
+        parser.error("Seed poza zakresem uint32")
+    if args.command != "prepare" and (
+        min(args.epochs, args.patience, args.batch_size) < 1 or args.workers < 0
+        or args.learning_rate <= 0 or args.weight_decay < 0
+    ):
+        parser.error("Niepoprawne parametry treningu")
+    if getattr(args, "run_dir", None) and not (args.resume or args.skip_completed):
+        parser.error("--run-dir wymaga --resume lub --skip-completed")
     return args
 
 
-def main() -> int:
-    args = parse_args()
-    if args.command == "evaluate":
-        result = evaluate_checkpoint(
-            model_id=args.model,
-            checkpoint_path=args.checkpoint,
-            data_dir=args.data,
-            models_root=args.models_root,
-            data_root=args.data_root,
-            output_prefix=args.out,
-            image_size=args.size,
-            skeleton=args.skeleton,
-            hand_model=args.hand_model,
-            num_hands=args.num_hands,
-        )
-        print(json.dumps(result, indent=2, ensure_ascii=False))
-        return 0
-    if args.command == "one":
-        model_ids = [args.model]
-    elif args.command == "group":
-        model_ids = list(MODEL_GROUPS[args.group])
+
+def atomic_json(path, value):
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(value, default=str, indent=2), encoding="utf-8")
+    tmp.replace(path)
+
+
+def failure(folder, stage, error):
+    message = f"[{datetime.now().isoformat()}] {stage} — {error}"
+    if "libGLESv2.so.2" in str(error):
+        message += " (Debian/Ubuntu: sudo apt install libgles2)"
+    print(message, file=sys.stderr, flush=True)
+    with (folder / "errors.log").open("a", encoding="utf-8") as file:
+        print(message, file=file)
+        traceback.print_exc(file=file)
+
+
+def signature(args, mid, data_id):
+    spec = args.models_root / mid / "model_spec.py"
+    settings = {name: getattr(args, name) for name in (
+        "seed", "size", "include_synthetic", "horizontal_flip", "batch_size",
+        "learning_rate", "weight_decay", "patience", "epochs", "workers")}
+    settings.update(model=mid, data=data_id, threshold=THRESHOLD, classes=CLASS_ORDER,
+                    spec=hashlib.sha256(spec.read_bytes()).hexdigest() if spec.is_file() else "builtin-v2",
+                    detector=None if mid in MODEL_GROUPS["raw"] else args.detector)
+    return hashlib.sha256(json.dumps(settings, sort_keys=True).encode()).hexdigest()
+
+
+def select_run(args):
+    if not (args.resume or args.skip_completed):
+        return
+    base = args.output_dir
+    if args.run_dir:
+        candidates = [args.run_dir]
+    elif (base / "config.json").is_file():
+        candidates = [base]
     else:
-        model_ids = list(MODEL_IDS)
-    results, failures = [], []
-    for model_id in model_ids:
+        candidates = sorted((p.parent for p in base.glob("*/config.json")), reverse=True)
+    for folder in candidates:
         try:
-            results.append(train_one(args, model_id))
+            config = json.loads((folder / "config.json").read_text())
+        except (OSError, ValueError):
+            continue
+        previous = config.get("signatures", {})
+        if config.get("selected") != args.selected:
+            continue
+        if any(previous.get(mid) not in (None, sig) for mid, sig in args.signatures.items()):
+            continue
+        args.signatures = {**previous, **args.signatures}
+        args.reusing = True
+        args.output_dir = folder
+        print("Wybrano eksperyment", folder, flush=True)
+        return
+    if args.run_dir or (base / "config.json").is_file():
+        raise ValueError("Brak zgodnego config.json. Sprawdź dane, modele i parametry.")
+    print("Brak zgodnego eksperymentu. Rozpoczynam nowy.", flush=True)
+
+
+def completed(folder, sig):
+    required = ("metrics.json", "best_model.pth", "history.csv", "predictions.csv",
+                "test_classifier.png", "test_classifier.csv", "test_pipeline.png", "test_pipeline.csv")
+    try:
+        marker = json.loads((folder / "completed.json").read_text())
+        if marker["signature"] == sig and all((folder / f).stat().st_size for f in required):
+            return json.loads((folder / "metrics.json").read_text())
+    except (OSError, ValueError, KeyError):
+        pass
+    return None
+
+
+def write_manifest(args, samples, hashes, splits, views):
+    coords = views.get("coordinates")
+    with (args.output_dir / "manifest.csv.tmp").open("w", newline="", encoding="utf-8") as file:
+        writer = csv.writer(file)
+        writer.writerow(["id", "split", "dataset", "class", "sha256", "detection", *views])
+        for name, part in zip(PARTS, splits):
+            for i in part:
+                status = "unused" if coords is None else (
+                    "detected" if coords[i] else "NO HAND")
+                writer.writerow([i, name, samples[i].source, CLASS_ORDER[samples[i].label],
+                                 hashes[i], status, *(v[i].path if v[i] else "" for v in views.values())])
+    (args.output_dir / "manifest.csv.tmp").replace(args.output_dir / "manifest.csv")
+
+
+def execute(args, ids):
+    if args.command != "prepare":
+        from matplotlib.backends.backend_agg import FigureCanvasAgg
+        from matplotlib.figure import Figure
+        FigureCanvasAgg(Figure()).draw()
+    samples, hashes = originals(args)
+    splits = split_samples(samples, hashes, args.seed)
+    if not all(splits):
+        raise ValueError("Potrzebne są niepuste części train, val oraz test.")
+    print("Podział train/val/test", *(len(p) for p in splits), flush=True)
+    digest = hashlib.sha256()
+    for part, indices in enumerate(splits):
+        for i in indices:
+            item = samples[i]
+            digest.update(f"{part}|{i}|{item.source}|{item.label}|{hashes[i]}".encode())
+        with Image.open(samples[indices[0]].path) as image:
+            image.convert("RGB").load()
+
+    views = {"plain": samples}
+    args.detector = None
+    failed = []
+    active = []
+    if args.command != "prepare":
+        for mid in ids:
+            try:
+                preflight(args, mid)
+                active.append(mid)
+            except Exception as exc:
+                failed.append(mid)
+                failure(args.output_dir, mid, exc)
+    else:
+        active = list(ids)
+
+    dependent = [mid for mid in active if mid not in MODEL_GROUPS["raw"]]
+    if dependent:
+        try:
+            mp, options = detector_options(args)
+            with mp.tasks.vision.HandLandmarker.create_from_options(options) as detector:
+                image = rgb(samples[0].path, args.size)
+                detector.detect(mp.Image(image_format=mp.ImageFormat.SRGB, data=image))
+            print("[OK] MediaPipe i OpenCV", flush=True)
+            if not args.check:
+                need_png = any(mid in MODEL_GROUPS["mediapipe"] for mid in dependent)
+                coords, overlays = prepare(args, samples, hashes, need_png)
+                views["coordinates"] = coords
+                if need_png:
+                    views["mediapipe"] = overlays
+                digest_xyz = digest.copy()
+                digest_xyz.update(bytes(x is not None for x in coords))
+                args.detector += "-" + digest_xyz.hexdigest()
+                if any(not any(coords[i] for i in part) for part in splits[:2]):
+                    raise ValueError("Brak detekcji w treningu lub walidacji")
         except Exception as exc:
-            failures.append((model_id, exc))
-            print(f"[ERROR] {model_id}: {exc}", file=sys.stderr)
-            if args.command == "one":
-                raise
-    args.output_dir.mkdir(parents=True, exist_ok=True)
-    if results:
-        summary_path = args.output_dir / "summary.csv"
-        with summary_path.open("w", newline="", encoding="utf-8") as stream:
-            writer = csv.DictWriter(stream, fieldnames=list(results[0]))
-            writer.writeheader()
-            writer.writerows(results)
-        print(f"Podsumowanie: {summary_path}")
-    if failures:
-        print("Nieudane modele: " + ", ".join(model_id for model_id, _ in failures), file=sys.stderr)
+            failure(args.output_dir, "MediaPipe — " + ", ".join(dependent), exc)
+            failed.extend(dependent)
+            active = [mid for mid in active if mid not in dependent]
+            args.detector = None
+    if args.check:
+        print("Sprawdzanie zakończone. Niedostępne modele", failed)
+        return int(bool(failed))
+    if not active:
         return 1
-    return 0
+
+    args.selected = list(ids)
+    args.signatures = {}
+    if args.command != "prepare":
+        args.signatures = {mid: signature(args, mid, digest.hexdigest()) for mid in active}
+        old_folder = args.output_dir
+        select_run(args)
+        if args.output_dir != old_folder and failed:
+            print("Błędy kontroli wstępnej zapisano w", old_folder / "errors.log")
+    if not args.reusing:
+        args.output_dir /= datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+        args.output_dir.mkdir(parents=True)
+    print("Katalog wyników", args.output_dir, flush=True)
+    config = dict(vars(args), classes=CLASS_ORDER, ratios=SPLIT_RATIOS, threshold=THRESHOLD)
+    if not (args.output_dir / "manifest.csv").exists() or "coordinates" in views:
+        write_manifest(args, samples, hashes, splits, views)
+    elif args.reusing:
+        previous = json.loads((args.output_dir / "config.json").read_text())
+        config["detector"] = previous.get("detector")
+    atomic_json(args.output_dir / "config.json", config)
+    if args.command == "prepare":
+        return int(bool(failed))
+
+    results = {}
+    for mid in ids:
+        if mid in args.signatures:
+            done = completed(args.output_dir / mid, args.signatures[mid])
+            if done:
+                results[mid] = done
+    for mid in active:
+        folder = args.output_dir / mid
+        if mid in results:
+            print(f"[{mid}] Pominięto ukończony model")
+            continue
+        try:
+            if folder.exists() and not args.resume:
+                folder.rename(folder.with_name(mid + ".partial-" + datetime.now().strftime("%Y%m%d%H%M%S%f")))
+            results[mid] = train_one(args, mid, views, splits)
+        except Exception as exc:
+            failed.append(mid)
+            failure(args.output_dir, mid, exc)
+            continue
+        finally:
+            if results:
+                tmp = args.output_dir / "summary.csv.tmp"
+                with tmp.open("w", newline="", encoding="utf-8") as file:
+                    writer = csv.DictWriter(file, fieldnames=list(next(iter(results.values()))))
+                    writer.writeheader()
+                    writer.writerows(results.values())
+                tmp.replace(args.output_dir / "summary.csv")
+    if failed:
+        print("Nieudane modele", ", ".join(failed), file=sys.stderr)
+    return int(bool(failed))
+
+
+def main():
+    args = parse_args()
+    if args.command == "one":
+        ids = (args.model,)
+    elif args.command == "group":
+        ids = MODEL_GROUPS[args.group]
+    else:
+        ids = MODEL_IDS
+    args.reusing = False
+    args.output_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        return execute(args, ids)
+    except KeyboardInterrupt:
+        print("Przerwano. Użyj --resume z tymi samymi ustawieniami.", file=sys.stderr)
+        return 130
+    except Exception as exc:
+        failure(args.output_dir, "Przygotowanie", exc)
+        return 1
 
 
 if __name__ == "__main__":
