@@ -50,7 +50,7 @@ class Fire(nn.Module):
 
 class SqueezeNet(nn.Module):
 
-    def __init__(self, number_of_classes:int=26, dropout_prob:float=0.5)->None:
+    def __init__(self, number_of_classes:int, dropout_prob:float=0.5)->None:
         super().__init__()
         self.number_of_classes=number_of_classes
         self.features=nn.Sequential(
