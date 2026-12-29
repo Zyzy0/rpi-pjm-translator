@@ -20,6 +20,8 @@ potrzebne dane automatycznie. Modele są trenowane kolejno.
 --size 320|224  bok obrazu RGB, domyślnie 320
 --seed 42  ziarno podziału i treningu
 --output-dir DIR  katalog eksperymentów, domyślnie runs_v2
+    Identyczne zdjęcia z różnymi etykietami są pomijane przed podziałem.
+    Wszystkie ich kopie trafiają do raportu label_conflicts_*.csv w tym katalogu.
 
 --check  sprawdź zależności, dane, urządzenie i wybrane architektury bez treningu.
     Może pobrać zbiory i model dłoni. Nie przetwarza całego zbioru MediaPipe.
@@ -214,6 +216,7 @@ def image_root(location, key):
 
 def originals(args):
     samples, hashes, seen = [], [], {}
+    conflicts = set()
     for key in DATASETS:
         if key == SYNTHETIC_DATASET and not args.include_synthetic:
             continue
@@ -247,7 +250,7 @@ def originals(args):
                     raise ValueError(f"Nieznana klasa w {path}")
                 digest = hashlib.sha256(path.read_bytes()).hexdigest()
                 if seen.setdefault(digest, label) != label:
-                    raise ValueError(f"Identyczne pliki mają sprzeczne klasy w {path}")
+                    conflicts.add(digest)
                 hashes.append(digest)
                 samples.append(Sample(path, CLASS_ORDER.index(label), key))
             if key == SYNTHETIC_DATASET and len(samples) == class_start:
@@ -257,6 +260,26 @@ def originals(args):
         print(f"{key} — {len(samples)-before} zdjęć", flush=True)
     if not samples:
         raise ValueError("Brak lokalnych zdjęć. Sprawdź --data-root i --no-download.")
+    if conflicts:
+        # Dopiero po sprawdzeniu wszystkich źródeł znamy też wcześniejsze kopie.
+        args.output_dir.mkdir(parents=True, exist_ok=True)
+        report = args.output_dir / f"label_conflicts_{datetime.now():%Y%m%d-%H%M%S-%f}.csv"
+        kept_samples, kept_hashes = [], []
+        with report.open("x", encoding="utf-8", newline="") as stream:
+            writer = csv.writer(stream)
+            writer.writerow(["sha256", "source", "class", "path"])
+            for sample, digest in zip(samples, hashes):
+                if digest in conflicts:
+                    writer.writerow([digest, sample.source, CLASS_ORDER[sample.label], sample.path])
+                else:
+                    kept_samples.append(sample)
+                    kept_hashes.append(digest)
+        print(f"[Dane] Sprzeczne etykiety: {len(conflicts)} grup. "
+              f"Pominięto {len(samples) - len(kept_samples)} plików. "
+              f"Pozostało {len(kept_samples)}. Raport: {report}", flush=True)
+        if not kept_samples:
+            raise ValueError(f"Wszystkie zdjęcia mają sprzeczne etykiety. Sprawdź {report}")
+        return kept_samples, kept_hashes
     return samples, hashes
 
 
